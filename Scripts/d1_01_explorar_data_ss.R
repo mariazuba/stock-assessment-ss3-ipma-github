@@ -25,7 +25,7 @@ library(tidyr)
 
 dir_create(here("Ejercicios", "dia_1"))
 
-model <- "gamba"
+model <- "simple"
 
 if (dir_exists(here("Ejercicios", "dia_1", model))) {
   dir_delete(here("Ejercicios", "dia_1", model))
@@ -378,39 +378,39 @@ if ("agecomp" %in% names(dat) && !is.null(dat$agecomp)) {
     here("Ejercicios", "dia_1", "outputs", model, "data", "agecomp_data.csv"))
 }
 
-knitr::spin(here("Scripts","dia1_practica_01_explorar_data_ss.R"))
+# knitr::spin(here("Scripts","dia1_practica_01_explorar_data_ss.R"))
 # ---------------------------------------------------------
 # 8.2 Leer datos modificados desde CSV
 # ---------------------------------------------------------
 
 # # Supongamos que editamos externamente lencomp_data.csv
-# lencomp_edit <- read_csv(
-#   here("Ejercicios", "dia_1", "outputs", model, "data", "lencomp_data.csv"),
-#   show_col_types = FALSE
-# )
-# 
-# lencomp_edit
+lencomp_edit <- read_csv(
+  here("Ejercicios", "dia_1", "outputs", model, "data", "lencomp_data.csv"),
+  show_col_types = FALSE
+)
+
+lencomp_edit
 
 # ---------------------------------------------------------
 # 8.3 Reemplazar un componente del objeto dat
 # ---------------------------------------------------------
-# 
-# dat_mod <- dat
-# dat_mod$lencomp <- as.data.frame(lencomp_edit)
-# 
+
+dat_mod <- dat
+dat_mod$lencomp <- as.data.frame(lencomp_edit)
+
 # # ---------------------------------------------------------
 # # 8.4 Escribir un nuevo data.ss
 # # ---------------------------------------------------------
-# 
-# SS_writedat(
-#   datlist = dat_mod,
-#   outfile = file.path(model_dir, "data_modified.ss"),
-#   overwrite = TRUE,
-#   verbose = FALSE
-# )
-# 
-# # Comprobar que el archivo fue creado
-# dir(model_dir)
+
+SS_writedat(
+  datlist = dat_mod,
+  outfile = file.path(model_dir, "data_modified.ss"),
+  overwrite = TRUE,
+  verbose = FALSE
+)
+
+# Comprobar que el archivo fue creado
+dir(model_dir)
 
 # =========================================================
 # 9. Comentarios finales
