@@ -1,0 +1,540 @@
+---
+title: |
+  | **Evaluación de stock de la Pesquería X**
+  | Modelo base con Stock Synthesis (SS3)
+subtitle: |
+  | Documento de Trabajo — Curso SS3 · IEO/CSIC 2026
+author:
+  - Nombre Autor
+  - Instituto ...
+date: "`r format(Sys.Date(), '%B %Y')`"
+bibliography: ../references.bib
+#csl: apa.csl   # opcional, si quieres estilo (puede ser otro)
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    fig_caption: true
+    latex_engine: xelatex
+    keep_tex: false
+header-includes:
+  - \usepackage{fancyhdr}
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \usepackage{longtable}
+  - \usepackage{caption}
+  - \pagestyle{fancy}
+  - \fancyhf{}
+  - \fancyhead[R]{\small Evaluación Pesquería X $\cdot$ SS3}
+  - \fancyfoot[C]{\thepage}
+  - \renewcommand{\headrulewidth}{0.4pt}
+  - \captionsetup[figure]{font=small, labelfont=bf}
+  - \captionsetup[table]{font=small, labelfont=bf}
+  - \usepackage{etoolbox}
+  - \pretocmd{\tableofcontents}{\newpage}{}{}
+fontsize: 11pt
+---
+
+
+```{r opts, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, 
+                      warning = FALSE,
+                      message = FALSE,
+                      fig.align = "center", 
+                      out.width = "90%",
+                      dpi = 150
+                      )
+```
+
+```{r librerias, include=FALSE}
+library(r4ss)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(kableExtra)
+```
+
+```{r rutas-y-modelo, include=FALSE}
+model_dir <- here::here("model_examples", "simple")
+fig_dir   <- file.path(model_dir, "plots")
+fig_extra <- here::here("fig")              # figuras ggplot → carpeta global del proyecto
+
+dir.create(fig_extra, showWarnings = FALSE, recursive = TRUE)
+
+rep <- SS_output(model_dir, verbose = FALSE, printstats = FALSE)
+# Genera las figuras de r4ss (SS_plots) solo si la carpeta plots/ no existe o está vacía de .png.
+# Evita regenerarlas en cada compilación del Rmd, que puede tardar varios segundos. 
+# Para forzar la regeneración, basta borrar la carpeta plots/.
+if (!dir.exists(fig_dir) || length(list.files(fig_dir, "\\.png$")) == 0) {
+  SS_plots(rep, png = TRUE, verbose = FALSE)
+}
+```
+
+\newpage
+
+# Antecedentes
+
+La pesquería X opera sobre un stock de peces demersales distribuido en aguas templadas del hemisferio norte. La especie objetivo presenta crecimiento indeterminado descrito adecuadamente por la función de von Bertalanffy, alcanza la madurez sexual alrededor de los 55 cm de longitud, y es explotada principalmente por una flota comercial de arrastre que opera desde 1971.
+
+El stock fue sometido a niveles de explotación crecientes durante la década de 1980, alcanzando capturas máximas de alrededor de 10 000 t hacia mediados de esa década. Desde entonces, las capturas han declinado y se estabilizaron en torno a las 3 000–4 000 t en el período más reciente. La evaluación utiliza datos de captura comercial, dos índices de abundancia (SURVEY1 y SURVEY2) y composiciones de tallas de la flota comercial y de los cruceros científicos.
+
+El modelo fue implementado con Stock Synthesis versión 3.30 [@methot2013], usando el paquete **r4ss** para la lectura y visualización de resultados.
+
+# Metodología
+
+## Configuración del modelo SS3
+
+El modelo base está configurado con una estructura de área única y dos sexos. El período de evaluación cubre de 1971 a 2001, con una sola estación anual. Los principales componentes del modelo se describen a continuación.
+
+**Crecimiento** se modeló con la función de von Bertalanffy con parámetros L1 (longitud a edad mínima), L2 (longitud asintótica) y K (coeficiente de crecimiento), estimados separadamente para hembras y machos.
+
+**Mortalidad natural** (M) fue fijada en un valor único para ambos sexos, constante en el tiempo.
+
+**Madurez** se modeló con una función logística en talla, usando los parámetros L50 (longitud al 50% de madurez) y pendiente de la ojiva.
+
+**Relación stock-recluta** siguió el modelo de Beverton-Holt, parametrizado con $\ln(R_0)$, la steepness (*h*) y la variabilidad del reclutamiento ($\sigma_R$).
+
+**Capturabilidad** de las cruceros se modeló con un coeficiente $q$ libre en escala logarítmica. SURVEY1 incluye un parámetro de desviación estándar adicional.
+
+**Selectividad** fue modelada con curvas logísticas por talla para las tres flotas.
+
+La Tabla \ref{tab:params} resume los parámetros principales del modelo con sus valores estimados.
+
+```{r tabla-parametros}
+pars <- rep$parameters
+
+# Detectar nombres reales de columnas (varían por versión de r4ss)
+col_lo    <- intersect(c("Lo", "Min", "lo", "min"),  names(pars))[1]
+col_hi    <- intersect(c("Hi", "Max", "hi", "max"),  names(pars))[1]
+col_init  <- intersect(c("Init", "init", "INIT"),    names(pars))[1]
+col_val   <- intersect(c("Value", "value", "Est"),   names(pars))[1]
+col_phase <- intersect(c("Phase", "phase", "PHASE"), names(pars))[1]
+col_label <- intersect(c("Label", "label"),          names(pars))[1]
+
+# Grupos de parámetros a extraer
+grupos <- list(
+  "Mortalidad natural"   = "NatM",
+  "Crecimiento"          = "L_at_|VonBert_K|CV_young|CV_old",
+  "Relación long-peso"   = "Wtlen",
+  "Ojiva de madurez"     = "Mat50|Mat_slope",
+  "Stock-recluta"        = "SR_LN|SR_BH|SR_sigma",
+  "Capturabilidad"       = "LnQ_base|Q_extra",
+  "Selectividad"         = "SizeSel"
+)
+
+# Extraer y etiquetar usando nombres detectados
+tab_list <- lapply(names(grupos), function(grp) {
+  pat  <- grupos[[grp]]
+  rows <- pars[grepl(pat, pars[[col_label]], ignore.case = TRUE) &
+               !grepl("Mal", pars[[col_label]]), ]
+  if (nrow(rows) == 0) return(NULL)
+  data.frame(
+    Grupo     = grp,
+    Label     = rows[[col_label]],
+    Lo        = rows[[col_lo]],
+    Hi        = rows[[col_hi]],
+    Init      = rows[[col_init]],
+    Value     = rows[[col_val]],
+    Phase     = rows[[col_phase]],
+    stringsAsFactors = FALSE
+  )
+})
+
+tab_params <- bind_rows(tab_list) |>
+  mutate(
+    Label = gsub("_Fem_GP_1|_GP_1|\\(2\\)|\\(3\\)", "", Label),
+    across(c(Lo, Hi, Init, Value), ~ round(as.numeric(.x), 4))
+  ) |>
+  rename(
+    Parámetro = Label,
+    Mín       = Lo,
+    Máx       = Hi,
+    Inicial   = Init,
+    Estimado  = Value,
+    Fase      = Phase
+  )
+
+kbl(
+  tab_params,
+  format    = "latex",
+  booktabs  = TRUE,
+  longtable = TRUE,
+  caption   = "Parámetros principales del modelo base. Valores estimados al final de la optimización.",
+  label     = "params",
+  digits    = 4
+) |>
+  kable_styling(
+    latex_options = c("repeat_header", "hold_position"),
+    font_size = 9
+  ) |>
+  pack_rows(index = table(tab_params$Grupo)) |>
+  column_spec(2, width = "5cm") |>
+  column_spec(c(3,4,5,6), width = "1.5cm")
+```
+
+## Fuentes de datos de entrada
+
+El modelo incorpora tres fuentes de datos (Figura \ref{fig:datplot}):
+
+- **FISHERY**: captura comercial anual (1971–2001) en toneladas, con error estándar de 0.01 en escala logarítmica.
+- **SURVEY1**: índice de biomasa proveniente de cruceros científicos (9 observaciones, 1977–2001), con CV = 0.3.
+- **SURVEY2**: índice de abundancia numérica de menores (4 observaciones, 1990–1993), con CV = 0.7.
+
+Adicionalmente, se dispone de composiciones de tallas de la pesquería comercial y de los cruceros.
+
+```{r datplot, fig.cap="Capturas anuales totales de la pesquería FISHERY e índices de abundancia de SURVEY1 y SURVEY2 utilizados como datos de entrada al modelo."}
+knitr::include_graphics(file.path(fig_dir, "catch2_landings_stacked.png"))
+```
+
+\newpage
+
+# Resultados
+
+## Variables poblacionales
+
+### Biomasa reproductora (SSB)
+
+La biomasa desovante (SSB) mostró una tendencia declinante desde el inicio de la serie hasta mediados de la década de 1990, consistente con el aumento progresivo en los niveles de captura. A partir de entonces se observa una recuperación moderada hacia el final del período evaluado (Figura \ref{fig:ssb}).
+
+```{r ssb, fig.cap="Trayectoria de biomasa desovante estimada (SSB, t). La línea sólida representa la estimativa central; la banda sombreada el intervalo de confianza al 95\\%."}
+knitr::include_graphics(file.path(fig_dir, "ts7_Spawning_output_with_95_intervals.png"))
+```
+
+### Reclutamiento
+
+El reclutamiento anual presentó variabilidad interanual considerable, con eventos de reclutamiento fuerte en algunos años de la serie (Figura \ref{fig:recr}). La relación stock-recluta estimada sugiere que el stock tiene capacidad de recuperación si se reducen los niveles de explotación.
+
+```{r recr, fig.cap="Reclutamiento anual estimado (número de reclutas, miles) con intervalos asintóticos al 95\\%. Los puntos muestran las desviaciones del reclutamiento estimadas por el modelo."}
+knitr::include_graphics(
+  file.path(fig_dir, "ts11_Age-0_recruits_(1000s)_with_95_asymptotic_intervals.png")
+)
+```
+
+### Relación stock-recluta
+
+```{r sr, fig.cap="Relación stock-recluta de Beverton-Holt estimada. Cada punto representa un año de la serie histórica; la curva muestra la relación estimada."}
+knitr::include_graphics(file.path(fig_dir, "SR_curve.png"))
+```
+
+### Mortalidad por pesca (F)
+
+La tasa de mortalidad por pesca aumentó de forma sostenida desde el inicio de la serie, alcanzando su máximo a finales de la década de 1980. A partir de los 1990s se observa una reducción coincidente con la disminución de las capturas (Figura \ref{fig:fmort}).
+
+```{r fmort, fig.cap="Mortalidad por pesca anual estimada (F resumen). La línea refleja la trayectoria temporal de la presión pesquera sobre el stock."}
+knitr::include_graphics(file.path(fig_dir, "ts_summaryF.png"))
+```
+
+### Capturas observadas y estimadas
+
+```{r catch, fig.cap="Capturas anuales de la flota comercial FISHERY. Las barras muestran las capturas observadas en toneladas para el período 1971--2001."}
+knitr::include_graphics(file.path(fig_dir, "catch1_landings.png"))
+```
+
+## Diagnósticos
+
+### Ajuste a los índices de abundancia
+
+El modelo ajusta razonablemente bien los índices de abundancia de ambas cruceros (Figura \ref{fig:cpue}). SURVEY1 muestra una tendencia declinante consistente con la dinámica del stock; SURVEY2 presenta mayor variabilidad dado su CV de 0.7. [@carvalho2021]
+
+```{r cpue, fig.cap="Ajuste del modelo al índice de abundancia de SURVEY1 (biomasa, t). Los puntos son las observaciones con sus intervalos de confianza (CV=0.3); la línea continua muestra los valores esperados."}
+knitr::include_graphics(file.path(fig_dir, "index2_cpuefit_SURVEY1.png"))
+```
+
+### Residuos de los índices
+
+```{r residcpue, fig.cap="Residuos estandarizados del índice SURVEY1 en escala logarítmica. Barras hacia arriba indican sobreestimación del modelo; hacia abajo, subestimación."}
+knitr::include_graphics(file.path(fig_dir, "index10_resids_SE_total_SURVEY1.png"))
+```
+
+### Estructura de tallas y crecimiento
+
+La Figura \ref{fig:lcomp} muestra la talla media a la edad para ambos sexos, derivada de los parámetros de von Bertalanffy estimados por el modelo.
+
+```{r lcomp, fig.cap="Talla media a la edad estimada para hembras (negro) y machos (rojo), con bandas de variabilidad (CV). Los parámetros de crecimiento son estimados en el modelo base."}
+knitr::include_graphics(file.path(fig_dir, "bio1_sizeatage.png"))
+```
+
+### Tabla de verosimilitudes
+
+La Tabla \ref{tab:like} muestra los componentes de la función de verosimilitud negativa por fuente de datos. Valores menores indican mejor ajuste; se espera que las fuentes con mayor peso relativo (captura, índices) contribuyan con los valores más bajos.
+
+```{r likelihood}
+like <- rep$likelihoods_used
+
+if (!is.null(like) && nrow(like) > 0) {
+
+  # Columna numérica → valores de verosimilitud
+  col_val <- names(like)[sapply(like, is.numeric)][1]
+
+  # Columna de etiquetas → primera no-numérica; si no existe, usar rownames
+  col_lbl <- names(like)[!sapply(like, is.numeric)][1]
+  etiquetas <- if (!is.na(col_lbl)) like[[col_lbl]] else rownames(like)
+
+  like_df <- data.frame(
+    Componente          = etiquetas,
+    `log-verosimilitud` = round(like[[col_val]], 3),
+    check.names = FALSE
+  )
+  like_df <- like_df[!is.na(like_df$`log-verosimilitud`), ]
+
+  kbl(
+    like_df,
+    format   = "latex",
+    booktabs = TRUE,
+    caption  = "Componentes de la función objetivo (log-verosimilitud negativa) por fuente de datos.",
+    label    = "like"
+  ) |>
+    kable_styling(
+      latex_options = c("hold_position"),
+      font_size = 10,
+      full_width = FALSE
+    )
+}
+```
+
+
+
+### Selectividad estimada
+
+```{r fig-selex, fig.cap="Curvas de selectividad por talla estimadas para las tres flotas (FISHERY, SURVEY1, SURVEY2). Se muestran hembras y machos por separado."}
+knitr::include_graphics(file.path(fig_dir, "sel01_multiple_fleets_length1.png"))
+```
+
+## Estado del stock
+
+### Puntos de referencia
+
+La Tabla \ref{tab:refpts} resume los puntos de referencia biológicos estimados por el modelo, incluyendo los niveles de biomasa y mortalidad de referencia bajo distintos criterios (MSY, $F_{0.1}$, $SPR_{40\%}$).
+
+```{r tabla-refpts}
+brps <- rep$derived_quants
+yr_t  <- rep$endyr  # año terminal para labels dinámicos
+
+if (!is.null(brps) && nrow(brps) > 0) {
+  # Detectar columnas reales
+  col_lbl <- intersect(c("Label", "label"), names(brps))[1]
+  col_val <- intersect(c("Value", "value"), names(brps))[1]
+  col_sd  <- intersect(c("StdDev", "Std_dev", "SD", "se"), names(brps))[1]
+
+  vars_interes <- c("SSB_MSY", "annF_MSY", "Dead_Catch_MSY",
+                    "SSB_Btgt", "annF_Btgt",
+                    "SSB_SPR", "annF_SPR",
+                    "SSB_unfished", "Recr_unfished",
+                    paste0("SSB_",    yr_t),
+                    paste0("Bratio_", yr_t),
+                    paste0("F_",      yr_t))
+
+  sub_df <- brps[brps[[col_lbl]] %in% vars_interes, ]
+
+  descripciones <- c(
+    "SSB_MSY"       = "SSB en MSY (t)",
+    "annF_MSY"      = "F en MSY",
+    "Dead_Catch_MSY"= "Captura MSY (t)",
+    "SSB_Btgt"      = "SSB objetivo (40% SSB0)",
+    "annF_Btgt"     = "F en SSB objetivo",
+    "SSB_SPR"       = "SSB en SPR40%",
+    "annF_SPR"      = "F en SPR40%",
+    "SSB_unfished"  = "SSB virginal (SSB0, t)",
+    "Recr_unfished" = "Reclutamiento virginal (R0)"
+  )
+  descripciones[paste0("SSB_",    yr_t)] <- paste0("SSB en año terminal ", yr_t, " (t)")
+  descripciones[paste0("Bratio_", yr_t)] <- paste0("SSB/SSB0 en año terminal ", yr_t)
+  descripciones[paste0("F_",      yr_t)] <- paste0("F en año terminal ", yr_t)
+
+  refpt_df <- data.frame(
+    Descripción  = descripciones[sub_df[[col_lbl]]],
+    Estimado     = round(sub_df[[col_val]], 3),
+    `Desv. Est.` = if (!is.na(col_sd)) round(sub_df[[col_sd]], 4) else NA_real_,
+    check.names  = FALSE,
+    row.names    = NULL
+  )
+
+  kbl(
+    refpt_df,
+    format   = "latex",
+    booktabs = TRUE,
+    caption  = "Puntos de referencia biológicos estimados por el modelo.",
+    label    = "refpts"
+  ) |>
+    kable_styling(
+      latex_options = c("hold_position"),
+      font_size = 10,
+      full_width = FALSE
+    )
+}
+```
+
+### Diagrama de Kobe
+
+El diagrama de fase (Kobe plot) representa el estado del stock relativo a los puntos de referencia de biomasa ($B/B_{MSY}$) y mortalidad por pesca ($F/F_{MSY}$) a lo largo de la serie histórica (Figura \ref{fig:kobe}).
+
+```{r kobe, fig.cap="Diagrama de fase (Kobe plot) mostrando la trayectoria del stock respecto a los puntos de referencia de biomasa y mortalidad por pesca. El punto final (año terminal) se resalta en rojo."}
+ssb_ts  <- rep$derived_quants
+bratio  <- ssb_ts[grepl("^Bratio_", ssb_ts$Label), ] |>
+  mutate(Year = as.integer(sub("Bratio_", "", Label))) |>
+  rename(Bratio = Value) |>
+  dplyr::select(Year, Bratio)
+
+f_ts  <- ssb_ts[grepl("^F_", ssb_ts$Label), ] |>
+  filter(!grepl("MSY|Btgt|SPR|0|adj", Label)) |>
+  mutate(Year = as.integer(sub("F_", "", Label))) |>
+  rename(Fratio = Value) |>
+  dplyr::select(Year, Fratio)
+
+# F/FMSY ratio
+fmsy_val <- ssb_ts$Value[ssb_ts$Label == "annF_MSY"]
+if (length(fmsy_val) > 0 && !is.na(fmsy_val) && fmsy_val > 0) {
+  f_ts <- f_ts |> mutate(Fratio = Fratio / fmsy_val)
+}
+
+kobe_df <- inner_join(bratio, f_ts, by = "Year") |>
+  filter(!is.na(Bratio), !is.na(Fratio))
+
+if (nrow(kobe_df) > 2) {
+  last_pt <- tail(kobe_df, 1)
+
+  p_kobe <- ggplot(kobe_df, aes(x = Bratio, y = Fratio)) +
+    annotate("rect", xmin = 0,   xmax = 1, ymin = 1, ymax = Inf,
+             fill = "#FFA500", alpha = 0.25) +  # sobrepesca + sobrepescado
+    annotate("rect", xmin = 1,   xmax = Inf, ymin = 1, ymax = Inf,
+             fill = "#FFD700", alpha = 0.25) +  # sobrepesca
+    annotate("rect", xmin = 0,   xmax = 1, ymin = 0, ymax = 1,
+             fill = "#FF6B6B", alpha = 0.25) +  # sobrepescado
+    annotate("rect", xmin = 1,   xmax = Inf, ymin = 0, ymax = 1,
+             fill = "#90EE90", alpha = 0.25) +  # zona segura
+    geom_path(color = "gray40", linewidth = 0.7) +
+    geom_point(aes(color = Year), size = 2.5) +
+    geom_point(data = last_pt, aes(x = Bratio, y = Fratio),
+               color = "red", size = 4, shape = 18) +
+    geom_hline(yintercept = 1, linetype = "dashed", color = "gray30") +
+    geom_vline(xintercept = 1, linetype = "dashed", color = "gray30") +
+    scale_color_viridis_c(name = "Año") +
+    labs(
+      x = expression(B / B[MSY]),
+      y = expression(F / F[MSY]),
+      title = "Diagrama de fase — estado del stock",
+      caption = "Rojo: zona de agotamiento (B < BMSY y F > FMSY)  |  Verde: zona segura"
+    ) +
+    theme_minimal(base_size = 12) +
+    theme(legend.position = "right")
+
+  ggsave(file.path(fig_extra, "kobe_plot.png"), p_kobe,
+         width = 7, height = 5, dpi = 180)
+  knitr::include_graphics(file.path(fig_extra, "kobe_plot.png"))
+}
+```
+
+### Estado del stock en el año terminal
+
+```{r estado-stock}
+dq <- rep$derived_quants
+yr_fin <- rep$endyr
+
+get_val <- function(lbl) {
+  v <- dq$Value[dq$Label == lbl]
+  if (length(v) == 0 || is.na(v)) return(NA_real_)
+  round(v, 3)
+}
+
+bratio_fin <- get_val(paste0("Bratio_", yr_fin))
+f_fin      <- get_val(paste0("F_", yr_fin))
+fmsy_v     <- get_val("annF_MSY")
+f_fmsy     <- if (!is.na(f_fin) & !is.na(fmsy_v) & fmsy_v > 0) round(f_fin / fmsy_v, 3) else NA
+
+estado_df <- data.frame(
+  Indicador = c(
+    paste0("SSB en ", yr_fin, " (t)"),
+    paste0("SSB/SSB\\textsubscript{MSY} en ", yr_fin),
+    paste0("F en ", yr_fin),
+    paste0("F/F\\textsubscript{MSY} en ", yr_fin),
+    "Diagnóstico"
+  ),
+  Valor = c(
+    get_val(paste0("SSB_", yr_fin)),
+    bratio_fin,
+    f_fin,
+    f_fmsy,
+    ifelse(!is.na(bratio_fin) & !is.na(f_fmsy),
+           ifelse(bratio_fin >= 1 & f_fmsy <= 1, "Stock saludable",
+           ifelse(bratio_fin < 1 & f_fmsy > 1,  "Sobrepescado y en sobrepesca",
+           ifelse(bratio_fin < 1,                "Sobrepescado (F aceptable)",
+                                                 "Sobrepesca (B aceptable)"))),
+           "—")
+  )
+)
+
+kbl(
+  estado_df,
+  format   = "latex",
+  booktabs = TRUE,
+  escape   = FALSE,
+  caption  = paste0("Estado del stock en el año terminal (", yr_fin, ")"),
+  label    = "status",
+  col.names = c("Indicador", "Valor")
+) |>
+  kable_styling(
+    latex_options = c("hold_position"),
+    font_size = 10,
+    full_width = FALSE
+  )
+```
+
+### Trayectoria del cociente de depleción
+
+```{r fig-deplecion, fig.cap="Cociente de depleción (SSB/SSB0) a lo largo de la serie histórica. La línea discontinua indica el umbral de referencia del 40\\% de la biomasa virginal."}
+dep_ts <- dq[grepl("^Bratio_", dq$Label), ] |>
+  mutate(Year = as.integer(sub("Bratio_", "", Label))) |>
+  filter(!is.na(Year), Year >= rep$startyr)
+
+p_dep <- ggplot(dep_ts, aes(x = Year, y = Value)) +
+  geom_ribbon(aes(ymin = Value - 1.96 * StdDev,
+                  ymax = Value + 1.96 * StdDev),
+              fill = "#2196F3", alpha = 0.15) +
+  geom_line(color = "#2196F3", linewidth = 1.2) +
+  geom_point(color = "#2196F3", size = 2) +
+  geom_hline(yintercept = 0.4, linetype = "dashed", color = "gray40",
+             linewidth = 0.8) +
+  annotate("text", x = rep$startyr + 1, y = 0.42,
+           label = "40% SSB0", hjust = 0, size = 3.5, color = "gray30") +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1),
+                     limits = c(0, NA)) +
+  labs(
+    x = "Año",
+    y = expression(SSB / SSB[0]),
+    title = "Depleción relativa del stock"
+  ) +
+  theme_minimal(base_size = 12)
+
+ggsave(file.path(fig_extra, "deplecion.png"), p_dep,
+       width = 8, height = 4, dpi = 180)
+knitr::include_graphics(file.path(fig_extra, "deplecion.png"))
+```
+
+\newpage
+
+# Discusión
+
+Los resultados del modelo base indican que el stock de la Pesquería X experimentó una reducción sustancial de su biomasa reproductora durante la fase de máxima explotación (década de 1980), con la SSB descendiendo por debajo del 40% de la biomasa virginal. Esta tendencia es consistente con los niveles de mortalidad por pesca observados, que superaron los valores de referencia durante ese período.
+
+La recuperación parcial observada desde mediados de la década de 1990 es atribuible principalmente a la reducción de las capturas. Sin embargo, el estado del stock en el año terminal sugiere que todavía existe incertidumbre sobre si el stock ha cruzado el umbral de recuperación completa.
+
+Los índices de abundancia disponibles (SURVEY1 y SURVEY2) muestran señales consistentes con la dinámica modelada, aunque el bajo número de observaciones de SURVEY2 limita su capacidad informativa. Las composiciones de tallas de la pesquería comercial son adecuadamente reproducidas por el modelo, lo que otorga confianza en la parametrización de la selectividad.
+
+Entre las principales incertidumbres se destacan: (i) el valor de steepness (*h*) de la relación stock-recluta, que fue estimado pero con un rango de plausibilidad amplio; (ii) la mortalidad natural constante asumida, que podría variar ontogénicamente; y (iii) la ausencia de datos en los primeros años de la serie.
+
+Se recomienda desarrollar un análisis de retroalimentación (*retrospective analysis*) y perfiles de verosimilitud sobre los parámetros clave para caracterizar la incertidumbre del modelo.
+
+\newpage
+
+# Entorno computacional
+
+```{r}
+sessionInfo()
+```
+
+\newpage
+
+# Referencias
+
+
